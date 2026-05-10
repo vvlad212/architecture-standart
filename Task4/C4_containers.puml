@@ -1,0 +1,62 @@
+@startuml C4_Containers_Task4
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title Диаграмма контейнеров — Доступ к ставкам для кол-центров
+
+Person(cc_operator, "Оператор кол-центра банка", "Консультирует клиентов")
+Person(partner_operator, "Оператор партнёрского кол-центра", "Консультирует клиентов")
+Person(bo_deposit, "Менеджер бэк-офиса\n(депозиты)", "Обновляет ставки")
+Person(bo_credit, "Менеджер бэк-офиса\n(кредиты)", "Вносит данные\nкредитного риска")
+
+' === АБС ===
+System_Boundary(abs_boundary, "АБС") {
+    Container(abs_rates, "Модуль ставок", "Oracle PL-SQL", "Расчёт и хранение ставок.\nЗамена Excel-файлов.")
+    Container(abs_adapter, "АБС Kafka-адаптер", "Java Spring Boot", "Публикация обновлённых\nставок в Kafka.")
+    ContainerDb(db_oracle, "Oracle DB", "СУБД", "Данные по ставкам,\nкредитному риску.")
+}
+
+' === Микросервисы интернет-банка ===
+System_Boundary(ib_boundary, "Микросервисы интернет-банка") {
+    Container(svc_rates, "Сервис расчёта ставок", "Java Spring Boot", "Хранит актуальные ставки.\nREST API для сайта,\nинтернет-банка и\nсистемы кол-центра.")
+    Container(svc_export, "Сервис экспорта ставок\n[НОВЫЙ]", "Java Spring Boot", "Подписан на топик\ndeposit-rates в Kafka.\nФормирует CSV-файл\nи загружает на SFTP.")
+    ContainerQueue(kafka, "Apache Kafka", "Kafka cluster", "Топик: deposit-rates")
+    ContainerDb(db_pg, "PostgreSQL", "СУБД", "Кэш актуальных ставок.")
+}
+
+' === Система кол-центра ===
+System_Boundary(cc_boundary, "Система кол-центра банка") {
+    Container(cc_ui, "Веб-интерфейс оператора\n[ДОРАБОТКА]", "React.js", "Новый раздел:\n«Ставки по депозитам».\nТаблица с актуальными\nставками.")
+    Container(cc_backend, "Бэкенд кол-центра\n[ДОРАБОТКА]", "Java Spring Boot", "Новый эндпоинт:\nполучение ставок\nиз Сервиса расчёта ставок\nпо REST API.")
+}
+
+' === Внешние системы ===
+Container_Ext(sftp, "SFTP-сервер", "OpenSSH", "Файловый сервер.\nАутентификация\nпо SSH-ключам.")
+System_Ext(partner_system, "Система партнёрского\nкол-центра", "Внешняя система.\nЗабирает CSV-файл\nсо ставками с SFTP.")
+
+' === Связи: Бэк-офис -> АБС ===
+Rel(bo_deposit, abs_rates, "Обновляет ставки", "Delphi-клиент")
+Rel(bo_credit, abs_rates, "Вносит кредитный риск", "Delphi-клиент")
+
+' === Связи: АБС внутренние ===
+Rel(abs_rates, db_oracle, "Чтение/запись ставок", "PL-SQL")
+Rel(abs_adapter, db_oracle, "Чтение обновлений", "JDBC")
+Rel(abs_adapter, kafka, "deposit-rates", "Produce")
+
+' === Связи: Kafka -> микросервисы ===
+Rel(kafka, svc_rates, "deposit-rates", "Consume")
+Rel(kafka, svc_export, "deposit-rates", "Consume")
+
+' === Связи: Сервис ставок ===
+Rel(svc_rates, db_pg, "Кэш ставок", "SQL")
+
+' === Связи: Система КЦ -> Сервис ставок ===
+Rel(cc_backend, svc_rates, "Запрос актуальных ставок\nGET /api/rates/deposits", "REST API")
+Rel(cc_ui, cc_backend, "Отображение ставок", "HTTPS")
+Rel(cc_operator, cc_ui, "Просмотр ставок", "Веб-интерфейс")
+
+' === Связи: Экспорт -> SFTP -> Партнёр ===
+Rel(svc_export, sftp, "Загрузка CSV-файла\nсо ставками", "SFTP")
+Rel(partner_system, sftp, "Получение CSV-файла\nсо ставками", "SFTP")
+Rel(partner_operator, partner_system, "Просмотр ставок", "Интерфейс партнёра")
+
+@enduml

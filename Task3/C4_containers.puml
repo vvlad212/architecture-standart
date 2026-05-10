@@ -1,0 +1,81 @@
+@startuml C4_Containers
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+title Диаграмма контейнеров — MVP «Открытие депозитов онлайн»
+
+Person(client, "Клиент", "Просматривает депозиты, подаёт заявки")
+Person(bo_deposit, "Менеджер бэк-офиса\n(депозиты)", "Обрабатывает заявки,\nподтверждает ставки")
+Person(bo_credit, "Менеджер бэк-офиса\n(кредиты)", "Анализирует кредитный риск")
+Person(cc_operator, "Оператор кол-центра", "Обрабатывает заявки с сайта")
+Person(front_office, "Сотрудник фронт-офиса", "Обслуживает клиентов")
+
+' === Интернет-банк ===
+System_Boundary(ib_boundary, "Интернет-банк") {
+    Container(ib_monolith, "ИБ Монолит", "ASP.NET MVC 4.5, MS SQL", "Существующий функционал: платежи, текущие счета.\nНовое: UI-страницы депозитов\n(вызывают микросервисы).")
+    Container(svc_deposit, "Сервис депозитных заявок", "Java Spring Boot", "Приём заявок из ИБ и сайта,\nуправление статусами,\nмаршрутизация в АБС.")
+    Container(svc_rates, "Сервис расчёта ставок", "Java Spring Boot", "Кэширование актуальных ставок из АБС,\nрасчёт персонализированных ставок.")
+    Container(svc_notify, "Сервис уведомлений", "Java Spring Boot", "Отправка СМС-кодов подтверждения\nи уведомлений через СМС-шлюз.")
+    ContainerQueue(kafka, "Apache Kafka", "Kafka cluster", "Асинхронный обмен между\nмикросервисами и АБС.\nТопики: deposit-applications,\ndeposit-rates, deposit-events,\nnotifications")
+    ContainerDb(db_pg, "PostgreSQL", "СУБД", "Хранение заявок,\nкэш ставок,\nстатусы операций.")
+    ContainerDb(db_mssql, "MS SQL", "СУБД", "Существующая БД\nинтернет-банка.")
+    Container(lb, "Балансировщик нагрузки", "Nginx", "Распределение запросов\nмежду ЦОД и серверами.")
+}
+
+' === АБС ===
+System_Boundary(abs_boundary, "АБС") {
+    Container(abs_core, "АБС Core", "Delphi-клиент", "Десктопное приложение.\nОбработка заявок,\nоткрытие депозитов,\nучёт операций.")
+    Container(abs_rates, "Модуль ставок [НОВЫЙ]", "Oracle PL-SQL", "Расчёт и хранение ставок.\nЗамена Excel-файлов.\nРазграничение доступа\nдля бэк-офисов.")
+    Container(abs_adapter, "АБС Kafka-адаптер [НОВЫЙ]", "Java Spring Boot", "Приём заявок из Kafka,\nзапись в Oracle DB.\nПубликация событий\n(ставки, статусы) в Kafka.")
+    ContainerDb(db_oracle, "Oracle DB", "СУБД", "Основная БД АБС.\nPL-SQL процедуры,\nданные по счетам,\nдепозитам, ставкам.")
+}
+
+' === Внешние системы ===
+Container(sys_site, "Сайт", "PHP / React.js", "Каталог депозитов,\nформа подачи заявки.")
+Container(sys_cc, "Система кол-центра", "React / Java Spring Boot", "Приём заявок с сайта,\nобработка операторами.")
+System_Ext(ext_sms, "СМС-шлюз / Телеком-оператор", "Отправка СМС")
+System_Ext(ext_scoring, "Внешний кредитный скоринг", "Оценка кредитного рейтинга")
+
+' === Связи: Клиент ===
+Rel(client, sys_site, "Просмотр депозитов, подача заявки", "HTTPS")
+Rel(client, ib_monolith, "Платежи, депозиты", "HTTPS")
+
+' === Связи: Сайт -> микросервисы ===
+Rel(sys_site, svc_rates, "Получение ставок", "REST API")
+Rel(sys_site, svc_deposit, "Подача заявки", "REST API")
+
+' === Связи: Монолит -> микросервисы ===
+Rel(ib_monolith, svc_rates, "Запрос ставок", "REST API")
+Rel(ib_monolith, svc_deposit, "Подача заявки", "REST API")
+Rel(ib_monolith, svc_notify, "Запрос СМС-кода", "REST API")
+Rel(ib_monolith, db_mssql, "Платежи, счета", "SQL")
+
+' === Связи: Микросервисы -> БД ===
+Rel(svc_deposit, db_pg, "Заявки", "SQL")
+Rel(svc_rates, db_pg, "Кэш ставок", "SQL")
+
+' === Связи: Микросервисы <-> Kafka ===
+Rel(svc_deposit, kafka, "deposit-applications", "Produce")
+Rel(svc_notify, kafka, "notifications", "Consume")
+Rel(svc_rates, kafka, "deposit-rates", "Consume")
+
+' === Связи: Kafka <-> АБС-адаптер ===
+Rel(kafka, abs_adapter, "deposit-applications (Consume)\ndeposit-rates, deposit-events,\nnotifications (Produce)")
+
+' === Связи: АБС внутренние ===
+Rel(abs_adapter, db_oracle, "Чтение/запись заявок, событий", "JDBC / SQL")
+Rel(abs_core, db_oracle, "Бизнес-логика", "PL-SQL")
+Rel(abs_rates, db_oracle, "Ставки", "PL-SQL")
+
+' === Связи: Сотрудники -> АБС ===
+Rel(bo_deposit, abs_core, "Обработка заявок", "Delphi-клиент")
+Rel(bo_deposit, abs_rates, "Расчёт ставок", "Delphi-клиент")
+Rel(bo_credit, abs_rates, "Кредитный риск", "Delphi-клиент")
+Rel(front_office, abs_core, "Обслуживание клиентов", "Delphi-клиент")
+
+' === Связи: Внешние ===
+Rel(svc_deposit, sys_cc, "Передача заявок с сайта", "REST API")
+Rel(cc_operator, sys_cc, "Обработка заявок", "Веб-интерфейс")
+Rel(svc_notify, ext_sms, "Отправка СМС", "REST API")
+Rel(svc_rates, ext_scoring, "Кредитный рейтинг (на перспективу)", "REST API")
+
+@enduml
